@@ -60,9 +60,20 @@ export interface DashboardLowStockItem {
   stock: number
 }
 
+export interface DashboardHeadline {
+  collected: number | null
+  outstanding: number | null
+  stock: {
+    set: { M: number | null; L: number | null }
+    hoodie: { M: number | null; L: number | null }
+    pants: { M: number | null; L: number | null }
+  }
+}
+
 export interface DashboardSnapshot {
   range: DashboardRange
   generatedAt: string
+  headline: DashboardHeadline
   metrics: DashboardMetric[]
   salesTrend: DashboardSection<{ date: string; sales: number }>
   recentOrders: DashboardSection<DashboardRecentOrder>

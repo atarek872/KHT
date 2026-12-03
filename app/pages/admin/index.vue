@@ -64,6 +64,21 @@ const sourceLabels: Record<string, string> = {
 const maxSales = computed(() =>
   Math.max(1, ...(data.value?.salesTrend.items.map((item) => item.sales) || [])),
 )
+const stockGroups = computed(() =>
+  [
+    { key: 'set', label: 'ست كامل', sizes: data.value?.headline.stock.set },
+    { key: 'hoodie', label: 'هودي', sizes: data.value?.headline.stock.hoodie },
+    { key: 'pants', label: 'بنطلون', sizes: data.value?.headline.stock.pants },
+  ].map((group) => ({
+    ...group,
+    rows: [
+      { label: 'ميديام', stock: group.sizes?.M },
+      { label: 'لارج', stock: group.sizes?.L },
+    ],
+  })),
+)
+const formatStock = (value: number | null | undefined) =>
+  value == null ? '—' : new Intl.NumberFormat('ar-EG').format(value)
 </script>
 
 <template>
@@ -72,21 +87,7 @@ const maxSales = computed(() =>
       eyebrow="KHT / إدارة المتجر"
       title="لوحة المتجر"
       description="الطلبات والتحصيل والمخزون، مع أولويات واضحة للعمل."
-    >
-      <template #actions>
-        <div class="admin-dashboard__ranges" role="group" aria-label="فترة الإحصائيات">
-          <button
-            v-for="option in ranges"
-            :key="option.value"
-            type="button"
-            :aria-pressed="range === option.value"
-            @click="range = option.value"
-          >
-            {{ option.label }}
-          </button>
-        </div>
-      </template>
-    </AdminPageHeader>
+    />
 
     <div v-if="status === 'pending' && !data" class="admin-dashboard__loading" role="status">
       <AdminLoader label="جارٍ تحميل الإحصائيات" />
@@ -112,6 +113,53 @@ const maxSales = computed(() =>
     </AdminEmptyState>
 
     <template v-else-if="data">
+      <section class="admin-dashboard__headline" aria-labelledby="dashboard-now-title">
+        <div class="admin-dashboard__section-heading">
+          <div>
+            <h2 id="dashboard-now-title">المهم دلوقتي</h2>
+            <p>أرقام المتجر الحالية من كل الطلبات والمخزون، مش مرتبطة بفترة الإحصائيات تحت.</p>
+          </div>
+        </div>
+        <div class="admin-dashboard__money-grid">
+          <article class="admin-dashboard__money-card admin-dashboard__money-card--collected">
+            <span>اتسلّم واتدفع</span>
+            <strong dir="ltr">{{
+              data.headline.collected === null ? '—' : formatCurrency(data.headline.collected)
+            }}</strong>
+            <p>قيمة الطلبات المسلّمة والمسجّلة مدفوعة. ده رقم الطلبات، مش كشف حساب البنك.</p>
+          </article>
+          <article class="admin-dashboard__money-card">
+            <span>فلوس لسه برّه</span>
+            <strong dir="ltr">{{
+              data.headline.outstanding === null ? '—' : formatCurrency(data.headline.outstanding)
+            }}</strong>
+            <p>
+              قيمة الطلبات المفتوحة من أول الانتظار لحد التوصيل. مبلغ متوقع، ولسه مش تحصيل مؤكد.
+            </p>
+          </article>
+        </div>
+        <div class="admin-dashboard__stock-panel">
+          <div class="admin-dashboard__stock-heading">
+            <h3>باقي في المخزن</h3>
+            <NuxtLink to="/admin/inventory">افتح المخزون ←</NuxtLink>
+          </div>
+          <div class="admin-dashboard__stock-grid">
+            <div v-for="group in stockGroups" :key="group.key" class="admin-dashboard__stock-group">
+              <h4>{{ group.label }}</h4>
+              <div v-for="row in group.rows" :key="row.label" class="admin-dashboard__stock-row">
+                <span>{{ row.label }}</span>
+                <strong
+                  >{{ formatStock(row.stock) }} <small v-if="row.stock != null">قطعة</small></strong
+                >
+              </div>
+            </div>
+          </div>
+          <p>
+            الست بيتحسب من الرصيد المتاح لهودي وبنطلون نفس المقاس؛ بيع أي قطعة منهم بيقلّل عدد
+            الستات المتاحة.
+          </p>
+        </div>
+      </section>
       <section class="admin-dashboard__overview" aria-labelledby="dashboard-overview-title">
         <div class="admin-dashboard__section-heading">
           <div>
@@ -128,7 +176,20 @@ const maxSales = computed(() =>
               }}
             </p>
           </div>
-          <AdminLoader v-if="status === 'pending'" label="جارٍ التحديث" />
+          <div class="admin-dashboard__overview-actions">
+            <AdminLoader v-if="status === 'pending'" label="جارٍ التحديث" />
+            <div class="admin-dashboard__ranges" role="group" aria-label="فترة الإحصائيات">
+              <button
+                v-for="option in ranges"
+                :key="option.value"
+                type="button"
+                :aria-pressed="range === option.value"
+                @click="range = option.value"
+              >
+                {{ option.label }}
+              </button>
+            </div>
+          </div>
         </div>
         <div class="admin-dashboard__metrics">
           <DashboardMetric v-for="metric in data.metrics" :key="metric.key" :metric="metric" />

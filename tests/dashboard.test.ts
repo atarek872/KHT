@@ -24,6 +24,9 @@ test('dashboard never invents metrics when commerce persistence is unavailable',
 
   assert.equal(dashboard.range, '30d')
   assert.equal(dashboard.generatedAt, generatedAt.toISOString())
+  assert.equal(dashboard.headline.collected, null)
+  assert.equal(dashboard.headline.outstanding, null)
+  assert.equal(dashboard.headline.stock.set.M, null)
   assert.equal(dashboard.metrics.length, 16)
   for (const metric of dashboard.metrics) {
     assert.equal(metric.value, null)
@@ -103,6 +106,9 @@ test('persisted dashboard reports real COD commerce and inventory data', async (
       sqlite.exec(read(`../server/db/migrations/${name}`))
     }
     sqlite.exec(`
+      UPDATE products SET slug='line-01-full-set-black' WHERE id='kht-002';
+      UPDATE products SET slug='line-01-oversized-hoodie-black' WHERE id='kht-001';
+      UPDATE products SET slug='line-01-wide-leg-pants-black' WHERE id='kht-003';
       INSERT INTO customers (id, name, phone, email, address, governorate, city)
       VALUES ('dashboard-customer', 'Dashboard Customer', '01010000111', NULL, '1 Test Street', 'Cairo', 'Cairo');
       INSERT INTO orders
@@ -137,6 +143,13 @@ test('persisted dashboard reports real COD commerce and inventory data', async (
       new Date('2026-09-05T12:00:00.000Z'),
     )
     const metric = (key: string) => dashboard.metrics.find((item) => item.key === key)
+    assert.equal(dashboard.headline.collected, 1840)
+    assert.equal(dashboard.headline.outstanding, 950)
+    assert.deepEqual(dashboard.headline.stock, {
+      set: { M: 8, L: 6 },
+      hoodie: { M: 11, L: 10 },
+      pants: { M: 10, L: 7 },
+    })
 
     assert.deepEqual(
       {
@@ -192,7 +205,9 @@ test('persisted dashboard reports real COD commerce and inventory data', async (
     ]) {
       assert.equal(section.availability, 'available')
     }
-    sqlite.exec("UPDATE orders SET fulfillment_status='returned',payment_status='refunded' WHERE id='dashboard-paid'")
+    sqlite.exec(
+      "UPDATE orders SET fulfillment_status='returned',payment_status='refunded' WHERE id='dashboard-paid'",
+    )
     const afterReturn = await buildPersistedDashboardSnapshot(
       database,
       'today',
@@ -200,6 +215,22 @@ test('persisted dashboard reports real COD commerce and inventory data', async (
     )
     assert.equal(afterReturn.metrics.find((item) => item.key === 'returnedPieces')?.value, 2)
     assert.equal(afterReturn.metrics.find((item) => item.key === 'keptPieces')?.value, 0)
+    assert.equal(afterReturn.headline.collected, 0)
+    assert.equal(afterReturn.headline.outstanding, 950)
+    sqlite.exec(`INSERT INTO orders
+      (id,number,idempotency_key,customer_id,subtotal,shipping,discount,total,payment_method,
+       payment_status,fulfillment_status,source,created_at,public_reference,shipping_governorate)
+      VALUES ('older-paid','KHT-DASH-OLD','dash-old','dashboard-customer',100,60,0,160,
+        'cod','pending','pending','website','2026-09-01 09:00:00','KHT-DASH-OLD-REF','Cairo');
+      UPDATE orders SET payment_status='paid',fulfillment_status='delivered' WHERE id='older-paid';`)
+    const withOlderOrder = await buildPersistedDashboardSnapshot(
+      database,
+      'today',
+      new Date('2026-09-05T12:00:00.000Z'),
+    )
+    assert.equal(withOlderOrder.headline.collected, 160)
+    assert.equal(withOlderOrder.headline.outstanding, 950)
+    assert.equal(withOlderOrder.metrics.find((item) => item.key === 'sales')?.value, 0)
   } finally {
     close()
   }

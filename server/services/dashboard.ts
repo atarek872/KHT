@@ -1,5 +1,6 @@
 import type {
   DashboardLowStockItem,
+  DashboardHeadline,
   DashboardMetric,
   DashboardRange,
   DashboardRecentOrder,
@@ -39,6 +40,15 @@ export function buildDashboardSnapshot(
   return {
     range,
     generatedAt: generatedAt.toISOString(),
+    headline: {
+      collected: null,
+      outstanding: null,
+      stock: {
+        set: { M: null, L: null },
+        hoodie: { M: null, L: null },
+        pants: { M: null, L: null },
+      },
+    },
     metrics: [
       unavailable('sales', 'قيمة الطلبات المدفوعة', 'currency'),
       unavailable('placedValue', 'قيمة الطلبات المسجلة', 'currency'),
@@ -108,6 +118,50 @@ export async function buildPersistedDashboardSnapshot(
 ): Promise<DashboardSnapshot> {
   const snapshot = buildDashboardSnapshot(range, now)
   const start = rangeStart(range, now)
+  const [headlineMoney, headlineStock] = await Promise.all([
+    database
+      .prepare(
+        `SELECT
+      COALESCE(SUM(CASE WHEN fulfillment_status='delivered' AND payment_status='paid'
+        THEN total ELSE 0 END),0) AS collected,
+      COALESCE(SUM(CASE WHEN fulfillment_status IN
+        ('pending','confirmed','processing','shipped','out-for-delivery')
+        THEN total ELSE 0 END),0) AS outstanding
+      FROM orders`,
+      )
+      .first<{ collected: number; outstanding: number }>(),
+    database
+      .prepare(
+        `SELECT p.slug,v.size,v.stock FROM inventory_variants v
+      JOIN products p ON p.id=v.product_id
+      WHERE p.slug IN ('line-01-full-set-black','line-01-oversized-hoodie-black',
+        'line-01-wide-leg-pants-black') AND v.size IN ('M','L')`,
+      )
+      .all<{ slug: string; size: 'M' | 'L'; stock: number }>(),
+  ])
+  const stockRows = headlineStock.results || []
+  const count = (slug: string, size: 'M' | 'L') => {
+    const row = stockRows.find((item) => item.slug === slug && item.size === size)
+    return row ? Number(row.stock) : null
+  }
+  const hoodie = {
+    M: count('line-01-oversized-hoodie-black', 'M'),
+    L: count('line-01-oversized-hoodie-black', 'L'),
+  }
+  const pants = {
+    M: count('line-01-wide-leg-pants-black', 'M'),
+    L: count('line-01-wide-leg-pants-black', 'L'),
+  }
+  const setCount = (size: 'M' | 'L'): number | null => {
+    const bundleStock = count('line-01-full-set-black', size)
+    if (bundleStock === null || hoodie[size] === null || pants[size] === null) return null
+    return Math.min(bundleStock, hoodie[size], pants[size])
+  }
+  snapshot.headline = {
+    collected: Number(headlineMoney?.collected || 0),
+    outstanding: Number(headlineMoney?.outstanding || 0),
+    stock: { set: { M: setCount('M'), L: setCount('L') }, hoodie, pants },
+  } satisfies DashboardHeadline
   const [
     commerce,
     itemsSold,
