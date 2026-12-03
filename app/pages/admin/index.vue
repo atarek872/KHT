@@ -1,15 +1,51 @@
 <script setup lang="ts">
 import type { DashboardRange, DashboardSnapshot } from '../../../shared/dashboard'
+import { defaultDashboardRange, isDashboardDate } from '#shared/dashboard'
 import DashboardMetric from '../../components/admin/dashboard/DashboardMetric.vue'
 import DashboardSectionState from '../../components/admin/dashboard/DashboardSectionState.vue'
 
 definePageMeta({ layout: 'admin' })
 useSeoMeta({ title: 'لوحة المتجر — KHT Admin', robots: 'noindex, nofollow' })
 
-const range = ref<DashboardRange>('7d')
+const route = useRoute()
+const router = useRouter()
+const defaultRange = defaultDashboardRange()
+const initialRange: DashboardRange =
+  isDashboardDate(route.query.from) &&
+  isDashboardDate(route.query.to) &&
+  route.query.from <= route.query.to
+    ? { from: route.query.from, to: route.query.to }
+    : defaultRange
+const selectedRange = ref<DashboardRange>(initialRange)
+const draftFrom = ref(initialRange.from)
+const draftTo = ref(initialRange.to)
+const rangeError = ref('')
+function applyRange() {
+  if (
+    !isDashboardDate(draftFrom.value) ||
+    !isDashboardDate(draftTo.value) ||
+    draftFrom.value > draftTo.value
+  ) {
+    rangeError.value = 'اختار تاريخ بداية ونهاية صحيحين، وخلي البداية قبل النهاية.'
+    return
+  }
+  rangeError.value = ''
+  selectedRange.value = { from: draftFrom.value, to: draftTo.value }
+  void router.replace({ query: { ...route.query, from: draftFrom.value, to: draftTo.value } })
+}
+watch(
+  () => [route.query.from, route.query.to],
+  ([from, to]) => {
+    if (!isDashboardDate(from) || !isDashboardDate(to) || from > to) return
+    if (selectedRange.value.from !== from || selectedRange.value.to !== to)
+      selectedRange.value = { from, to }
+    draftFrom.value = from
+    draftTo.value = to
+    rangeError.value = ''
+  },
+)
 const { data, error, status, refresh } = await useFetch<DashboardSnapshot>('/api/admin/dashboard', {
-  query: { range },
-  watch: [range],
+  query: computed(() => selectedRange.value),
 })
 
 let refreshTimer: ReturnType<typeof setInterval> | undefined
@@ -24,12 +60,6 @@ onBeforeUnmount(() => {
   clearInterval(refreshTimer)
   document.removeEventListener('visibilitychange', refreshIfVisible)
 })
-
-const ranges: { label: string; value: DashboardRange }[] = [
-  { label: 'اليوم', value: 'today' },
-  { label: '٧ أيام', value: '7d' },
-  { label: '٣٠ يومًا', value: '30d' },
-]
 
 const formatCurrency = (value: number) =>
   new Intl.NumberFormat('en-EG', {
@@ -165,8 +195,8 @@ const formatStock = (value: number | null | undefined) =>
           <div>
             <h2 id="dashboard-overview-title">نظرة عامة</h2>
             <p>
-              الأرقام تخص {{ ranges.find((option) => option.value === data?.range)?.label }} · آخر
-              تحديث
+              الأرقام من {{ formatDate(data.range.from) }} إلى
+              {{ formatDate(data.range.to) }} شاملًا اليوم الأخير · آخر تحديث
               {{
                 new Intl.DateTimeFormat('ar-EG', {
                   dateStyle: 'short',
@@ -178,17 +208,22 @@ const formatStock = (value: number | null | undefined) =>
           </div>
           <div class="admin-dashboard__overview-actions">
             <AdminLoader v-if="status === 'pending'" label="جارٍ التحديث" />
-            <div class="admin-dashboard__ranges" role="group" aria-label="فترة الإحصائيات">
-              <button
-                v-for="option in ranges"
-                :key="option.value"
-                type="button"
-                :aria-pressed="range === option.value"
-                @click="range = option.value"
-              >
-                {{ option.label }}
-              </button>
-            </div>
+            <form
+              class="admin-dashboard__ranges"
+              aria-label="فترة الإحصائيات"
+              @submit.prevent="applyRange"
+            >
+              <label for="dashboard-from"
+                >من تاريخ
+                <input id="dashboard-from" v-model="draftFrom" type="date" required />
+              </label>
+              <label for="dashboard-to"
+                >إلى تاريخ
+                <input id="dashboard-to" v-model="draftTo" type="date" required />
+              </label>
+              <button type="submit">عرض الفترة</button>
+              <p v-if="rangeError" role="alert">{{ rangeError }}</p>
+            </form>
           </div>
         </div>
         <div class="admin-dashboard__metrics">

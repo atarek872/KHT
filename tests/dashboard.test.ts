@@ -4,25 +4,45 @@ import { readFileSync } from 'node:fs'
 import {
   buildDashboardSnapshot,
   buildPersistedDashboardSnapshot,
+  dashboardDateBounds,
   parseDashboardRange,
 } from '../server/services/dashboard.ts'
 import { createTestD1 } from './helpers/sqliteD1.ts'
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
 
-test('dashboard accepts only supported ranges', () => {
-  assert.equal(parseDashboardRange('today'), 'today')
-  assert.equal(parseDashboardRange('7d'), '7d')
-  assert.equal(parseDashboardRange('30d'), '30d')
-  assert.equal(parseDashboardRange('all'), '7d')
-  assert.equal(parseDashboardRange(['7d']), '7d')
+test('dashboard validates arbitrary date ranges and includes Cairo calendar days', () => {
+  assert.deepEqual(parseDashboardRange('2026-02-01', '2026-11-30'), {
+    from: '2026-02-01',
+    to: '2026-11-30',
+  })
+  assert.deepEqual(parseDashboardRange(undefined, undefined, new Date('2026-12-03T12:00:00Z')), {
+    from: '2026-11-04',
+    to: '2026-12-03',
+  })
+  for (const [from, to] of [
+    ['2026-02-30', '2026-03-01'],
+    ['2026-12-03', '2026-12-02'],
+    ['2026-01-01', undefined],
+    [['2026-01-01'], '2026-01-02'],
+  ]) {
+    assert.throws(() => parseDashboardRange(from, to), /DASHBOARD_INVALID_RANGE/)
+  }
+  assert.deepEqual(dashboardDateBounds({ from: '2026-09-05', to: '2026-09-05' }), {
+    start: '2026-09-04T21:00:00.000Z',
+    end: '2026-09-05T21:00:00.000Z',
+  })
+  assert.deepEqual(dashboardDateBounds({ from: '2026-12-03', to: '2026-12-03' }), {
+    start: '2026-12-02T22:00:00.000Z',
+    end: '2026-12-03T22:00:00.000Z',
+  })
 })
 
 test('dashboard never invents metrics when commerce persistence is unavailable', () => {
   const generatedAt = new Date('2026-09-04T12:00:00.000Z')
-  const dashboard = buildDashboardSnapshot('30d', generatedAt)
+  const dashboard = buildDashboardSnapshot({ from: '2026-08-06', to: '2026-09-04' }, generatedAt)
 
-  assert.equal(dashboard.range, '30d')
+  assert.deepEqual(dashboard.range, { from: '2026-08-06', to: '2026-09-04' })
   assert.equal(dashboard.generatedAt, generatedAt.toISOString())
   assert.equal(dashboard.headline.collected, null)
   assert.equal(dashboard.headline.outstanding, null)
@@ -53,7 +73,9 @@ test('dashboard page uses one aggregate endpoint and includes every required sec
 
   assert.equal(page.match(/useFetch</g)?.length, 1)
   assert.match(page, /'\/api\/admin\/dashboard'/)
-  assert.match(page, /query: \{ range \}/)
+  assert.match(page, /query: computed\(\(\) => selectedRange\.value\)/)
+  assert.match(page, /type="date"/)
+  assert.match(page, /عرض الفترة/)
   for (const section of [
     'نظرة عامة',
     'اتجاه الطلبات المدفوعة',
@@ -66,9 +88,7 @@ test('dashboard page uses one aggregate endpoint and includes every required sec
   ]) {
     assert.match(page, new RegExp(section, 'i'), section)
   }
-  for (const period of ['اليوم', '٧ أيام', '٣٠ يومًا']) {
-    assert.match(page, new RegExp(period), period)
-  }
+  assert.doesNotMatch(page, /<button[^>]*>\s*(اليوم|٧ أيام|٣٠ يومًا)/)
   for (const collection of ['salesTrend', 'recentOrders', 'topProducts', 'lowStock']) {
     assert.match(page, new RegExp(`data\\.${collection}\\.items`), collection)
   }
@@ -139,7 +159,7 @@ test('persisted dashboard reports real COD commerce and inventory data', async (
 
     const dashboard = await buildPersistedDashboardSnapshot(
       database,
-      'today',
+      { from: '2026-09-05', to: '2026-09-05' },
       new Date('2026-09-05T12:00:00.000Z'),
     )
     const metric = (key: string) => dashboard.metrics.find((item) => item.key === key)
@@ -210,7 +230,7 @@ test('persisted dashboard reports real COD commerce and inventory data', async (
     )
     const afterReturn = await buildPersistedDashboardSnapshot(
       database,
-      'today',
+      { from: '2026-09-05', to: '2026-09-05' },
       new Date('2026-09-05T12:00:00.000Z'),
     )
     assert.equal(afterReturn.metrics.find((item) => item.key === 'returnedPieces')?.value, 2)
@@ -225,12 +245,41 @@ test('persisted dashboard reports real COD commerce and inventory data', async (
       UPDATE orders SET payment_status='paid',fulfillment_status='delivered' WHERE id='older-paid';`)
     const withOlderOrder = await buildPersistedDashboardSnapshot(
       database,
-      'today',
+      { from: '2026-09-05', to: '2026-09-05' },
       new Date('2026-09-05T12:00:00.000Z'),
     )
     assert.equal(withOlderOrder.headline.collected, 160)
     assert.equal(withOlderOrder.headline.outstanding, 950)
     assert.equal(withOlderOrder.metrics.find((item) => item.key === 'sales')?.value, 0)
+    sqlite.exec(`INSERT INTO orders
+      (id,number,idempotency_key,customer_id,subtotal,shipping,discount,total,payment_method,
+       payment_status,fulfillment_status,source,created_at,public_reference,shipping_governorate)
+      VALUES ('cairo-next-day','KHT-DASH-NEXT','dash-next','dashboard-customer',100,60,0,160,
+        'cod','pending','pending','website','2026-09-05 22:30:00','KHT-DASH-NEXT-REF','Cairo');
+      UPDATE orders SET payment_status='paid',fulfillment_status='delivered' WHERE id='cairo-next-day';`)
+    sqlite.exec(`INSERT INTO abandoned_carts (id,subtotal,items_count,created_at,last_activity)
+      VALUES ('cairo-next-cart',500,1,'2026-09-05 22:30:00','2026-09-05 22:30:00')`)
+    const selectedDay = await buildPersistedDashboardSnapshot(
+      database,
+      { from: '2026-09-05', to: '2026-09-05' },
+      new Date('2026-09-06T12:00:00Z'),
+    )
+    const nextDay = await buildPersistedDashboardSnapshot(
+      database,
+      { from: '2026-09-06', to: '2026-09-06' },
+      new Date('2026-09-06T12:00:00Z'),
+    )
+    assert.equal(selectedDay.metrics.find((item) => item.key === 'orders')?.value, 2)
+    assert.equal(nextDay.metrics.find((item) => item.key === 'orders')?.value, 1)
+    assert.deepEqual(nextDay.salesTrend.items, [{ date: '2026-09-06', sales: 160 }])
+    assert.deepEqual(
+      selectedDay.abandonedCarts.items.map((item) => item.id),
+      ['dashboard-new-cart'],
+    )
+    assert.deepEqual(
+      nextDay.abandonedCarts.items.map((item) => item.id),
+      ['cairo-next-cart'],
+    )
   } finally {
     close()
   }
@@ -262,7 +311,7 @@ test('dashboard forecast requires three paid orders on distinct days and explain
     }
     const dashboard = await buildPersistedDashboardSnapshot(
       database,
-      '7d',
+      { from: '2026-09-01', to: '2026-09-07' },
       new Date('2026-09-08T00:00:00.000Z'),
     )
     assert.equal(dashboard.forecast.value, 2880)

@@ -7,17 +7,47 @@ import type {
   DashboardSnapshot,
   DashboardTopProduct,
 } from '../../shared/dashboard'
+import { defaultDashboardRange, isDashboardDate } from '../../shared/dashboard.ts'
 import type { D1Database } from '../utils/d1'
 import { getAbandonedCartMetrics, listAbandonedCarts } from './abandonedCarts.ts'
 import { lowStockThreshold } from './inventory.ts'
 
-const ranges: DashboardRange[] = ['today', '7d', '30d']
+export function parseDashboardRange(from: unknown, to: unknown, now = new Date()): DashboardRange {
+  if (from === undefined && to === undefined) return defaultDashboardRange(now)
+  if (!isDashboardDate(from) || !isDashboardDate(to) || from > to)
+    throw new Error('DASHBOARD_INVALID_RANGE')
+  return { from, to }
+}
 
-export function parseDashboardRange(value: unknown): DashboardRange {
-  if (typeof value === 'string' && ranges.includes(value as DashboardRange)) {
-    return value as DashboardRange
+const cairoDateFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Africa/Cairo',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+})
+function dateInCairo(timestamp: number): string {
+  const parts = cairoDateFormatter.formatToParts(new Date(timestamp))
+  const value = (key: string) => parts.find((part) => part.type === key)?.value || ''
+  return `${value('year')}-${value('month')}-${value('day')}`
+}
+
+function cairoMidnight(day: string): string {
+  const utcMidnight = Date.parse(`${day}T00:00:00Z`)
+  let low = utcMidnight - 36 * 3600000
+  let high = utcMidnight + 36 * 3600000
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if (dateInCairo(middle) >= day) high = middle
+    else low = middle + 1
   }
-  return '7d'
+  return new Date(low).toISOString()
+}
+
+export function dashboardDateBounds(range: DashboardRange): { start: string; end: string } {
+  const nextDay = new Date(Date.parse(`${range.to}T00:00:00Z`) + 86400000)
+    .toISOString()
+    .slice(0, 10)
+  return { start: cairoMidnight(range.from), end: cairoMidnight(nextDay) }
 }
 
 export function buildDashboardSnapshot(
@@ -102,22 +132,13 @@ export function buildDashboardSnapshot(
   }
 }
 
-function rangeStart(range: DashboardRange, now: Date) {
-  if (range === 'today') {
-    return new Date(
-      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
-    ).toISOString()
-  }
-  return new Date(now.getTime() - (range === '7d' ? 7 : 30) * 86400000).toISOString()
-}
-
 export async function buildPersistedDashboardSnapshot(
   database: D1Database,
   range: DashboardRange,
   now = new Date(),
 ): Promise<DashboardSnapshot> {
   const snapshot = buildDashboardSnapshot(range, now)
-  const start = rangeStart(range, now)
+  const { start, end } = dashboardDateBounds(range)
   const [headlineMoney, headlineStock] = await Promise.all([
     database
       .prepare(
@@ -189,9 +210,9 @@ export async function buildPersistedDashboardSnapshot(
           SUM(CASE WHEN fulfillment_status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
           COALESCE(AVG(CASE WHEN payment_status = 'paid'
             AND fulfillment_status NOT IN ('cancelled', 'returned') THEN total END), 0) AS averageOrderValue
-        FROM orders WHERE datetime(created_at) >= datetime(?)`,
+        FROM orders WHERE datetime(created_at) >= datetime(?) AND datetime(created_at) < datetime(?)`,
       )
-      .bind(start)
+      .bind(start, end)
       .first<{
         sales: number
         placedValue: number
@@ -207,10 +228,11 @@ export async function buildPersistedDashboardSnapshot(
       .prepare(
         `SELECT COALESCE(SUM(oi.quantity), 0) AS value
         FROM order_items oi JOIN orders o ON o.id = oi.order_id
-        WHERE datetime(o.created_at) >= datetime(?) AND o.payment_status = 'paid'
+        WHERE datetime(o.created_at) >= datetime(?) AND datetime(o.created_at) < datetime(?)
+          AND o.payment_status = 'paid'
           AND o.fulfillment_status NOT IN ('cancelled', 'returned')`,
       )
-      .bind(start)
+      .bind(start, end)
       .first<{ value: number }>(),
     database
       .prepare(
@@ -218,56 +240,59 @@ export async function buildPersistedDashboardSnapshot(
       (SELECT COALESCE(SUM(COALESCE((SELECT SUM(c.quantity) FROM order_item_components c
           WHERE c.order_item_id=i.id),i.quantity)),0) FROM order_items i
         JOIN orders o ON o.id=i.order_id
-        WHERE datetime(o.created_at)>=datetime(?) AND o.fulfillment_status='returned')
+        WHERE datetime(o.created_at)>=datetime(?) AND datetime(o.created_at)<datetime(?)
+          AND o.fulfillment_status='returned')
       + (SELECT COALESCE(SUM(x.quantity),0) FROM order_component_exchanges x
         JOIN orders o ON o.id=x.order_id
-        WHERE datetime(o.created_at)>=datetime(?) AND x.returned_received=1) AS returnedPieces,
+        WHERE datetime(o.created_at)>=datetime(?) AND datetime(o.created_at)<datetime(?)
+          AND x.returned_received=1) AS returnedPieces,
       (SELECT COALESCE(SUM(COALESCE((SELECT SUM(c.quantity) FROM order_item_components c
           WHERE c.order_item_id=i.id),i.quantity)),0) FROM order_items i
         JOIN orders o ON o.id=i.order_id
-        WHERE datetime(o.created_at)>=datetime(?) AND o.fulfillment_status='delivered') AS keptPieces`,
+        WHERE datetime(o.created_at)>=datetime(?) AND datetime(o.created_at)<datetime(?)
+          AND o.fulfillment_status='delivered') AS keptPieces`,
       )
-      .bind(start, start, start)
+      .bind(start, end, start, end, start, end)
       .first<{ returnedPieces: number; keptPieces: number }>(),
     database
       .prepare(
-        `SELECT date(created_at) AS date, SUM(total) AS sales
-        FROM orders WHERE datetime(created_at) >= datetime(?) AND payment_status = 'paid'
-          AND fulfillment_status NOT IN ('cancelled', 'returned')
-        GROUP BY date(created_at) ORDER BY date(created_at)`,
+        `SELECT created_at AS createdAt, total AS sales
+        FROM orders WHERE datetime(created_at) >= datetime(?) AND datetime(created_at) < datetime(?)
+          AND payment_status = 'paid' AND fulfillment_status NOT IN ('cancelled', 'returned')`,
       )
-      .bind(start)
-      .all<{ date: string; sales: number }>(),
+      .bind(start, end)
+      .all<{ createdAt: string; sales: number }>(),
     database
       .prepare(
         `SELECT o.id, o.number, c.name AS customerName, o.total,
           o.payment_status AS paymentStatus, o.fulfillment_status AS fulfillmentStatus,
           o.created_at AS createdAt
         FROM orders o JOIN customers c ON c.id = o.customer_id
-        WHERE datetime(o.created_at) >= datetime(?)
+        WHERE datetime(o.created_at) >= datetime(?) AND datetime(o.created_at) < datetime(?)
         ORDER BY datetime(o.created_at) DESC, o.rowid DESC LIMIT 5`,
       )
-      .bind(start)
+      .bind(start, end)
       .all<DashboardRecentOrder>(),
     database
       .prepare(
         `SELECT oi.product_name AS productName, SUM(oi.quantity) AS quantity,
           SUM(oi.total) AS revenue
         FROM order_items oi JOIN orders o ON o.id = oi.order_id
-        WHERE datetime(o.created_at) >= datetime(?) AND o.payment_status = 'paid'
+        WHERE datetime(o.created_at) >= datetime(?) AND datetime(o.created_at) < datetime(?)
+          AND o.payment_status = 'paid'
           AND o.fulfillment_status NOT IN ('cancelled', 'returned')
         GROUP BY oi.product_name ORDER BY quantity DESC, revenue DESC, productName LIMIT 5`,
       )
-      .bind(start)
+      .bind(start, end)
       .all<DashboardTopProduct>(),
     database
       .prepare(
         `SELECT source, COUNT(*) AS orders,
           COALESCE(SUM(CASE WHEN payment_status = 'paid' AND fulfillment_status NOT IN ('cancelled', 'returned') THEN total ELSE 0 END), 0) AS paidValue
-        FROM orders WHERE datetime(created_at) >= datetime(?)
+        FROM orders WHERE datetime(created_at) >= datetime(?) AND datetime(created_at) < datetime(?)
         GROUP BY source ORDER BY orders DESC, source`,
       )
-      .bind(start)
+      .bind(start, end)
       .all<{ source: string; orders: number; paidValue: number }>(),
     database
       .prepare(
@@ -285,8 +310,8 @@ export async function buildPersistedDashboardSnapshot(
       )
       .bind(lowStockThreshold)
       .first<{ value: number }>(),
-    getAbandonedCartMetrics(database, rangeStart(range, now)),
-    listAbandonedCarts(database, start),
+    getAbandonedCartMetrics(database, start, end),
+    listAbandonedCarts(database, start, end),
   ])
 
   const commerceValues = {
@@ -363,8 +388,19 @@ export async function buildPersistedDashboardSnapshot(
     message: items.length ? populated : empty,
     items,
   })
+  const salesByDay = new Map<string, number>()
+  for (const item of salesTrend.results || []) {
+    const timestamp = item.createdAt.replace(' ', 'T')
+    const utc = Date.parse(/[zZ]|[+-]\d{2}:\d{2}$/.test(timestamp) ? timestamp : `${timestamp}Z`)
+    if (Number.isNaN(utc)) continue
+    const day = dateInCairo(utc)
+    salesByDay.set(day, (salesByDay.get(day) || 0) + Number(item.sales))
+  }
+  const trend = [...salesByDay]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([date, sales]) => ({ date, sales }))
   snapshot.salesTrend = section(
-    (salesTrend.results || []).map((item) => ({ ...item, sales: Number(item.sales) })),
+    trend,
     'قيمة الطلبات المدفوعة حسب تاريخ إنشاء الطلب.',
     'لا توجد طلبات مدفوعة خلال الفترة.',
   )
@@ -401,17 +437,19 @@ export async function buildPersistedDashboardSnapshot(
     message: carts.length ? 'أحدث السلات المتروكة.' : 'لا توجد سلات متروكة في العرض الحالي.',
     items: carts.slice(0, 5),
   }
-  const trend = salesTrend.results || []
   const paidDays = trend.filter((day) => Number(day.sales) > 0).length
   const paidOrders = commerceValues.paidOrders
-  const enoughForForecast = range !== 'today' && paidOrders >= 3 && paidDays >= 3
-  const windowDays = range === '30d' ? 30 : 7
+  const windowDays =
+    Math.round(
+      (Date.parse(`${range.to}T00:00:00Z`) - Date.parse(`${range.from}T00:00:00Z`)) / 86400000,
+    ) + 1
+  const enoughForForecast = windowDays >= 3 && paidOrders >= 3 && paidDays >= 3
   snapshot.forecast = {
     value: enoughForForecast ? Math.round((commerceValues.sales / windowDays) * 7) : null,
     sampleOrders: paidOrders,
     method: enoughForForecast
-      ? `تقدير ٧ أيام قادمة = متوسط قيمة الطلبات المدفوعة حسب تاريخ إنشائها خلال آخر ${windowDays === 7 ? '٧' : '٣٠'} يومًا × ٧. مبني على ${paidOrders} طلبات، وليس ضمانًا للمبيعات.`
-      : 'يظهر التقدير بعد ٣ طلبات مدفوعة على ٣ أيام مختلفة خلال ٧ أو ٣٠ يومًا. لا يُحسب لفترة اليوم.',
+      ? `تقدير ٧ أيام قادمة = قيمة الطلبات المدفوعة خلال الفترة المختارة ÷ ${windowDays} يوم × ٧. مبني على ${paidOrders} طلبات، وليس ضمانًا للمبيعات.`
+      : 'يظهر التقدير إذا شملت الفترة ٣ أيام على الأقل وفيها ٣ طلبات مدفوعة على ٣ أيام مختلفة.',
   }
   const priorities: DashboardSnapshot['priorities'] = []
   if (commerceValues.awaitingAction > 0)

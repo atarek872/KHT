@@ -150,7 +150,7 @@ export async function saveCartSnapshot(database: D1Database, input: CartSnapshot
 
 const recoveryExpression = 'recovery_state'
 
-export async function listAbandonedCarts(database: D1Database, since?: string) {
+export async function listAbandonedCarts(database: D1Database, since?: string, until?: string) {
   const result = await database
     .prepare(
       `SELECT id, customer_name AS customerName, phone, email,
@@ -164,9 +164,10 @@ export async function listAbandonedCarts(database: D1Database, since?: string) {
     AND recovery_state IN ('active', 'contacted')
     AND datetime(last_activity) <= datetime('now', '-${abandonmentMinutes} minutes')
     AND (? IS NULL OR datetime(created_at) >= datetime(?))
+    AND (? IS NULL OR datetime(created_at) < datetime(?))
     ORDER BY last_activity DESC LIMIT 100`,
     )
-    .bind(since || null, since || null)
+    .bind(since || null, since || null, until || null, until || null)
     .all<CartRow>()
   return result.results || []
 }
@@ -271,7 +272,11 @@ export async function updateRecoveryState(
   return (await getAbandonedCart(database, cartId))!
 }
 
-export async function getAbandonedCartMetrics(database: D1Database, since?: string) {
+export async function getAbandonedCartMetrics(
+  database: D1Database,
+  since?: string,
+  until?: string,
+) {
   const row = await database
     .prepare(
       `SELECT
@@ -279,9 +284,10 @@ export async function getAbandonedCartMetrics(database: D1Database, since?: stri
       AND datetime(last_activity) <= datetime('now', '-${abandonmentMinutes} minutes') THEN 1 END) AS abandonedCount,
     COUNT(CASE WHEN recovery_state IN ('converted', 'recovered') THEN 1 END) AS recoveredCount,
     COALESCE(SUM(CASE WHEN recovery_state IN ('converted', 'recovered') THEN subtotal ELSE 0 END), 0) AS recoveredRevenue
-    FROM abandoned_carts WHERE (? IS NULL OR datetime(created_at) >= datetime(?))`,
+    FROM abandoned_carts WHERE (? IS NULL OR datetime(created_at) >= datetime(?))
+      AND (? IS NULL OR datetime(created_at) < datetime(?))`,
     )
-    .bind(since || null, since || null)
+    .bind(since || null, since || null, until || null, until || null)
     .first<{ abandonedCount: number; recoveredCount: number; recoveredRevenue: number }>()
   return {
     abandonedCount: Number(row?.abandonedCount || 0),

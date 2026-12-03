@@ -1,7 +1,33 @@
 import type { AbandonedCartSummary } from './abandonedCart'
 import type { OrderFulfillmentStatus, OrderPaymentStatus } from './adminOrder'
 
-export type DashboardRange = 'today' | '7d' | '30d'
+export interface DashboardRange {
+  from: string
+  to: string
+}
+
+export function isDashboardDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
+}
+
+export function cairoDashboardDate(now = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now)
+  const value = (key: string) => parts.find((part) => part.type === key)?.value || ''
+  return `${value('year')}-${value('month')}-${value('day')}`
+}
+
+export function defaultDashboardRange(now = new Date()): DashboardRange {
+  const to = cairoDashboardDate(now)
+  const from = new Date(Date.parse(`${to}T00:00:00Z`) - 29 * 86400000).toISOString().slice(0, 10)
+  return { from, to }
+}
 export type DashboardAvailability = 'available' | 'empty' | 'unavailable'
 
 export interface DashboardMetric {
