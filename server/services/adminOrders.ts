@@ -25,10 +25,15 @@ type AdminOrderRow = Omit<
   | 'canDelete'
   | 'deleteBlockReason'
   | 'attribution'
+  | 'shippingAddress'
 > & {
   inventoryRestoredAt?: string | null
   returnedRestockedAt?: string | null
   campaignAttributionJson?: string | null
+  shippingSnapshotJson?: string | null
+  customerCity: string
+  customerGovernorate: string
+  customerStreetAddress: string
 }
 
 type AdminOrderListRow = Omit<AdminOrderSummary, 'canDelete' | 'deleteBlockReason'> & {
@@ -211,6 +216,9 @@ export async function getAdminOrder(
         `SELECT o.id, o.number, c.name AS customerName,
       c.phone AS customerPhone, c.email AS customerEmail,
       c.address || ', ' || c.city || ', ' || c.governorate AS address,
+      c.address AS customerStreetAddress,
+      c.city AS customerCity, c.governorate AS customerGovernorate,
+      o.shipping_snapshot AS shippingSnapshotJson,
       o.subtotal, o.shipping, o.discount, o.discount_code AS discountCode,
       o.manual_discount_percent AS manualDiscountPercent, o.total, o.payment_method AS paymentMethod,
       o.payment_status AS paymentStatus, o.fulfillment_status AS fulfillmentStatus,
@@ -267,7 +275,31 @@ export async function getAdminOrder(
       )
       .bind(id)
       .all<OrderEvent>()
-    const { inventoryRestoredAt, returnedRestockedAt, campaignAttributionJson, ...details } = order
+    const {
+      inventoryRestoredAt,
+      returnedRestockedAt,
+      campaignAttributionJson,
+      shippingSnapshotJson,
+      customerStreetAddress,
+      customerCity,
+      customerGovernorate,
+      ...details
+    } = order
+    let savedAddress: Record<string, unknown> = {}
+    try {
+      savedAddress = shippingSnapshotJson ? JSON.parse(shippingSnapshotJson) : {}
+    } catch {
+      /* Legacy snapshot. */
+    }
+    const shippingAddress = {
+      address:
+        typeof savedAddress.address === 'string' ? savedAddress.address : customerStreetAddress,
+      city: typeof savedAddress.city === 'string' ? savedAddress.city : customerCity,
+      governorate:
+        typeof savedAddress.governorate === 'string'
+          ? savedAddress.governorate
+          : customerGovernorate,
+    }
     let attribution = null
     try {
       if (campaignAttributionJson)
@@ -281,6 +313,16 @@ export async function getAdminOrder(
       capabilities,
       order: {
         ...details,
+        customerName:
+          typeof savedAddress.name === 'string' ? savedAddress.name : details.customerName,
+        customerPhone:
+          typeof savedAddress.phone === 'string' ? savedAddress.phone : details.customerPhone,
+        customerEmail:
+          typeof savedAddress.email === 'string' ? savedAddress.email : details.customerEmail,
+        shippingAddress,
+        address: [shippingAddress.address, shippingAddress.city, shippingAddress.governorate]
+          .filter(Boolean)
+          .join(', '),
         attribution,
         lines: (lines.results || []).map((line) => ({
           ...line,

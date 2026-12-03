@@ -24,7 +24,7 @@ test('dashboard never invents metrics when commerce persistence is unavailable',
 
   assert.equal(dashboard.range, '30d')
   assert.equal(dashboard.generatedAt, generatedAt.toISOString())
-  assert.equal(dashboard.metrics.length, 14)
+  assert.equal(dashboard.metrics.length, 16)
   for (const metric of dashboard.metrics) {
     assert.equal(metric.value, null)
     assert.equal(metric.availability, 'unavailable')
@@ -98,6 +98,7 @@ test('persisted dashboard reports real COD commerce and inventory data', async (
       '0007_production_commerce.sql',
       '0019_cart_recovery_email.sql',
       '0020_recovery_admin_settings.sql',
+      '0024_shared_set_inventory.sql',
     ]) {
       sqlite.exec(read(`../server/db/migrations/${name}`))
     }
@@ -143,6 +144,8 @@ test('persisted dashboard reports real COD commerce and inventory data', async (
         orders: metric('orders')?.value,
         averageOrderValue: metric('averageOrderValue')?.value,
         itemsSold: metric('itemsSold')?.value,
+        returnedPieces: metric('returnedPieces')?.value,
+        keptPieces: metric('keptPieces')?.value,
         placedValue: metric('placedValue')?.value,
         awaitingAction: metric('awaitingAction')?.value,
         delivered: metric('delivered')?.value,
@@ -152,6 +155,8 @@ test('persisted dashboard reports real COD commerce and inventory data', async (
         orders: 2,
         averageOrderValue: 1840,
         itemsSold: 2,
+        returnedPieces: 0,
+        keptPieces: 2,
         placedValue: 2790,
         awaitingAction: 1,
         delivered: 1,
@@ -187,6 +192,14 @@ test('persisted dashboard reports real COD commerce and inventory data', async (
     ]) {
       assert.equal(section.availability, 'available')
     }
+    sqlite.exec("UPDATE orders SET fulfillment_status='returned',payment_status='refunded' WHERE id='dashboard-paid'")
+    const afterReturn = await buildPersistedDashboardSnapshot(
+      database,
+      'today',
+      new Date('2026-09-05T12:00:00.000Z'),
+    )
+    assert.equal(afterReturn.metrics.find((item) => item.key === 'returnedPieces')?.value, 2)
+    assert.equal(afterReturn.metrics.find((item) => item.key === 'keptPieces')?.value, 0)
   } finally {
     close()
   }
@@ -205,6 +218,7 @@ test('dashboard forecast requires three paid orders on distinct days and explain
       '0007_production_commerce.sql',
       '0019_cart_recovery_email.sql',
       '0020_recovery_admin_settings.sql',
+      '0024_shared_set_inventory.sql',
     ]) {
       sqlite.exec(read(`../server/db/migrations/${name}`))
     }

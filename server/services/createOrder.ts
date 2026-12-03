@@ -467,6 +467,11 @@ export async function createDurableOrder(
     customerName: input.customer.name.trim(),
     customerPhone,
     customerEmail: input.customer.email?.trim() || undefined,
+    shippingAddress: {
+      address: input.customer.address.trim(),
+      city: input.customer.city.trim(),
+      governorate: input.customer.governorate.trim(),
+    },
     address: `${input.customer.address.trim()}, ${input.customer.city}, ${input.customer.governorate}`,
     subtotal: priced.subtotal,
     shipping: priced.shipping,

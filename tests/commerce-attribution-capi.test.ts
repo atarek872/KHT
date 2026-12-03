@@ -39,6 +39,7 @@ const migrations = [
 function setup() {
   const result = createTestD1()
   for (const migration of migrations) result.sqlite.exec(readFileSync(migration, 'utf8'))
+  result.sqlite.exec('ALTER TABLE orders ADD COLUMN shipping_snapshot TEXT')
   return result
 }
 

@@ -12,6 +12,8 @@ export interface DashboardMetric {
     | 'paidOrders'
     | 'averageOrderValue'
     | 'itemsSold'
+    | 'returnedPieces'
+    | 'keptPieces'
     | 'awaitingAction'
     | 'onDelivery'
     | 'delivered'

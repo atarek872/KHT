@@ -91,7 +91,7 @@ const maxSales = computed(() =>
     <div v-if="status === 'pending' && !data" class="admin-dashboard__loading" role="status">
       <AdminLoader label="جارٍ تحميل الإحصائيات" />
       <div class="admin-dashboard__loading-grid" aria-hidden="true">
-        <span v-for="index in 14" :key="index" />
+        <span v-for="index in 16" :key="index" />
       </div>
     </div>
 
@@ -133,6 +133,10 @@ const maxSales = computed(() =>
         <div class="admin-dashboard__metrics">
           <DashboardMetric v-for="metric in data.metrics" :key="metric.key" :metric="metric" />
         </div>
+        <p class="admin-dashboard__piece-note">
+          القطع المسلّمة والمرتجعة تُحسب من الطلبات المنشأة خلال الفترة المختارة. الطقم = هودي +
+          بنطلون، والإلغاء لا يُعدّ إرجاعًا.
+        </p>
       </section>
 
       <div class="admin-dashboard__insights">

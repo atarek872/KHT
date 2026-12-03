@@ -19,6 +19,46 @@ const mutationBusy = ref(false)
 const activeMutation = ref<OrderFulfillmentStatus | 'restock' | null>(null)
 const mutationError = ref('')
 const mutationSuccess = ref('')
+const statusDraft = ref<OrderFulfillmentStatus | ''>('')
+const editingDeliveryAddress = ref(false)
+const addressBusy = ref(false)
+const addressError = ref('')
+const addressSuccess = ref('')
+const addressDraft = reactive({ address: '', city: '', governorate: '' })
+watch(
+  order,
+  (value) => {
+    if (value) Object.assign(addressDraft, value.shippingAddress)
+  },
+  { immediate: true },
+)
+function cancelAddressEdit() {
+  editingDeliveryAddress.value = false
+  addressError.value = ''
+  if (order.value) Object.assign(addressDraft, order.value.shippingAddress)
+}
+async function saveDeliveryAddress() {
+  if (!order.value || addressBusy.value) return
+  addressBusy.value = true
+  addressError.value = ''
+  addressSuccess.value = ''
+  try {
+    await $fetch(`/api/admin/orders/${encodeURIComponent(orderId.value)}/address`, {
+      method: 'PATCH',
+      body: addressDraft,
+    })
+    data.value = await $fetch<AdminOrderDetailResponse>(
+      `/api/admin/orders/${encodeURIComponent(orderId.value)}`,
+    )
+    editingDeliveryAddress.value = false
+    addressSuccess.value = 'Delivery address updated on this order and its shipping label.'
+  } catch (cause: unknown) {
+    const failure = cause as { data?: { statusMessage?: string } }
+    addressError.value = failure.data?.statusMessage || 'Delivery address could not be saved.'
+  } finally {
+    addressBusy.value = false
+  }
+}
 const sourceBusy = ref(false)
 const exchangeSource = ref<{
   orderItemId: string
@@ -186,9 +226,11 @@ async function updateStatus(nextStatus: OrderFulfillmentStatus) {
       method: 'PATCH',
       body: { fulfillmentStatus: nextStatus },
     })
-    await refresh()
-    if (import.meta.client) reloadNuxtApp({ force: true })
-    else mutationSuccess.value = `Order moved to ${statusLabel(nextStatus)}.`
+    data.value = await $fetch<AdminOrderDetailResponse>(
+      `/api/admin/orders/${encodeURIComponent(orderId.value)}`,
+    )
+    statusDraft.value = ''
+    mutationSuccess.value = `Order moved to ${statusLabel(nextStatus)}.`
   } catch (cause: unknown) {
     const failure = cause as { data?: { statusMessage?: string } }
     mutationError.value =
@@ -496,7 +538,7 @@ useSeoMeta({
 
           <AdminSection
             title="Order actions"
-            description="Only valid next steps are available. Every change is recorded below."
+            description="Choose any later delivery stage. The actual change is recorded below."
           >
             <p v-if="mutationError" class="admin-create-order__error" role="alert">
               {{ mutationError }}
@@ -508,17 +550,30 @@ useSeoMeta({
               v-if="order.allowedFulfillmentTransitions.length || order.canRestockReturned"
               class="admin-order-actions"
             >
-              <AdminButton
-                v-for="nextStatus in order.allowedFulfillmentTransitions"
-                :key="nextStatus"
-                :variant="nextStatus === 'cancelled' ? 'danger' : 'primary'"
-                :disabled="mutationBusy"
-                :loading="mutationBusy && activeMutation === nextStatus"
-                :loading-label="`Moving to ${statusLabel(nextStatus)}`"
-                @click="requestTransition(nextStatus)"
+              <div
+                v-if="order.allowedFulfillmentTransitions.length"
+                class="admin-order-status-picker"
               >
-                Mark {{ statusLabel(nextStatus) }}
-              </AdminButton>
+                <label for="next-order-status">Move order to</label>
+                <select id="next-order-status" v-model="statusDraft" :disabled="mutationBusy">
+                  <option value="" disabled>Choose status</option>
+                  <option
+                    v-for="nextStatus in order.allowedFulfillmentTransitions"
+                    :key="nextStatus"
+                    :value="nextStatus"
+                  >
+                    {{ statusLabel(nextStatus) }}
+                  </option>
+                </select>
+                <AdminButton
+                  :variant="statusDraft === 'cancelled' ? 'danger' : 'primary'"
+                  :disabled="!statusDraft || mutationBusy"
+                  :loading="mutationBusy"
+                  loading-label="Updating status"
+                  @click="statusDraft && requestTransition(statusDraft)"
+                  >Update status</AdminButton
+                >
+              </div>
               <AdminButton
                 v-if="order.canRestockReturned"
                 variant="secondary"
@@ -560,6 +615,9 @@ useSeoMeta({
                   <strong v-else-if="event.eventType === 'component_exchanged'">
                     Size exchanged: {{ event.fromValue }} → {{ event.toValue }}
                   </strong>
+                  <strong v-else-if="event.eventType === 'shipping_address_changed'"
+                    >Delivery address changed</strong
+                  >
                   <strong v-else>Order created</strong>
                   <p v-if="event.note">{{ event.note }}</p>
                   <small>{{ event.actorEmail }} · {{ date(event.createdAt) }}</small>
@@ -590,6 +648,58 @@ useSeoMeta({
                 <dd>{{ order.address }}</dd>
               </div>
             </dl>
+            <button
+              v-if="
+                !editingDeliveryAddress &&
+                !['delivered', 'cancelled', 'returned'].includes(order.fulfillmentStatus)
+              "
+              type="button"
+              class="admin-button admin-button--secondary"
+              @click="editingDeliveryAddress = true"
+            >
+              Edit delivery address
+            </button>
+            <form
+              v-if="editingDeliveryAddress"
+              class="admin-customer-address-form"
+              @submit.prevent="saveDeliveryAddress"
+            >
+              <AdminInput
+                v-model="addressDraft.address"
+                label="Street address"
+                required
+                maxlength="500"
+              />
+              <AdminInput
+                v-model="addressDraft.city"
+                label="City or area"
+                required
+                maxlength="100"
+              />
+              <label>Governorate <input :value="addressDraft.governorate" disabled /></label>
+              <p>
+                Changing governorate changes shipping costs; create a new order for that case. If
+                the parcel has shipped, tell the courier about this correction.
+              </p>
+              <p v-if="addressError" role="alert" class="admin-create-order__error">
+                {{ addressError }}
+              </p>
+              <div>
+                <AdminButton type="submit" :loading="addressBusy" :disabled="addressBusy"
+                  >Save delivery address</AdminButton
+                ><button
+                  type="button"
+                  class="admin-button admin-button--quiet"
+                  :disabled="addressBusy"
+                  @click="cancelAddressEdit"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+            <p v-if="addressSuccess" role="status" class="admin-order-action__success">
+              {{ addressSuccess }}
+            </p>
           </AdminSection>
 
           <AdminSection title="Totals">

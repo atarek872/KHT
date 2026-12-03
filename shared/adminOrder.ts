@@ -102,6 +102,7 @@ export interface AdminOrderDetail extends AdminOrderSummary {
   ga4DeliveryStatus?: string | null
   customerEmail?: string
   address: string
+  shippingAddress: { address: string; city: string; governorate: string }
   notes?: string
   subtotal: number
   shipping: number

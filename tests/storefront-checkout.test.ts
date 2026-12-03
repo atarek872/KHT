@@ -29,6 +29,7 @@ function setup() {
   for (const migration of migrationUrls) {
     testDatabase.sqlite.exec(readFileSync(migration, 'utf8'))
   }
+  testDatabase.sqlite.exec('ALTER TABLE orders ADD COLUMN shipping_snapshot TEXT')
   return testDatabase
 }
 

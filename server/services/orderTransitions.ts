@@ -7,10 +7,10 @@ import {
 } from './metaCapi.ts'
 
 const transitions: Record<OrderFulfillmentStatus, OrderFulfillmentStatus[]> = {
-  pending: ['confirmed', 'cancelled'],
-  confirmed: ['processing', 'cancelled'],
-  processing: ['shipped', 'cancelled'],
-  shipped: ['out-for-delivery'],
+  pending: ['confirmed', 'processing', 'shipped', 'out-for-delivery', 'delivered', 'cancelled'],
+  confirmed: ['processing', 'shipped', 'out-for-delivery', 'delivered', 'cancelled'],
+  processing: ['shipped', 'out-for-delivery', 'delivered', 'cancelled'],
+  shipped: ['out-for-delivery', 'delivered'],
   'out-for-delivery': ['delivered'],
   delivered: ['returned'],
   cancelled: [],

@@ -111,14 +111,56 @@ function seedPurchaseMetaEvent(
 }
 
 test('only valid fulfillment transitions are advertised', () => {
-  assert.deepEqual(allowedFulfillmentTransitions('pending'), ['confirmed', 'cancelled'])
-  assert.deepEqual(allowedFulfillmentTransitions('confirmed'), ['processing', 'cancelled'])
-  assert.deepEqual(allowedFulfillmentTransitions('processing'), ['shipped', 'cancelled'])
-  assert.deepEqual(allowedFulfillmentTransitions('shipped'), ['out-for-delivery'])
+  assert.deepEqual(allowedFulfillmentTransitions('pending'), [
+    'confirmed',
+    'processing',
+    'shipped',
+    'out-for-delivery',
+    'delivered',
+    'cancelled',
+  ])
+  assert.deepEqual(allowedFulfillmentTransitions('confirmed'), [
+    'processing',
+    'shipped',
+    'out-for-delivery',
+    'delivered',
+    'cancelled',
+  ])
+  assert.deepEqual(allowedFulfillmentTransitions('processing'), [
+    'shipped',
+    'out-for-delivery',
+    'delivered',
+    'cancelled',
+  ])
+  assert.deepEqual(allowedFulfillmentTransitions('shipped'), ['out-for-delivery', 'delivered'])
   assert.deepEqual(allowedFulfillmentTransitions('out-for-delivery'), ['delivered'])
   assert.deepEqual(allowedFulfillmentTransitions('delivered'), ['returned'])
   assert.deepEqual(allowedFulfillmentTransitions('cancelled'), [])
   assert.deepEqual(allowedFulfillmentTransitions('returned'), [])
+})
+
+test('an order can move directly to a later stage and refresh exposes the new choices', async () => {
+  const { database, sqlite, close } = setup()
+  try {
+    await createStorefrontOrder(database, checkoutInput())
+    const { id } = sqlite.prepare('SELECT id FROM orders').get() as { id: string }
+    await transitionOrder(database, id, 'shipped', 'admin@kht.local')
+    const detail = await getAdminOrder(id, database)
+    assert.equal(detail.order?.fulfillmentStatus, 'shipped')
+    assert.deepEqual(detail.order?.allowedFulfillmentTransitions, ['out-for-delivery', 'delivered'])
+    assert.equal(
+      detail.order?.events.find((event) => event.eventType === 'fulfillment_status')?.fromValue,
+      'pending',
+    )
+    await transitionOrder(database, id, 'out-for-delivery', 'admin@kht.local')
+    assert.equal((await getAdminOrder(id, database)).order?.fulfillmentStatus, 'out-for-delivery')
+    await assert.rejects(
+      () => transitionOrder(database, id, 'processing', 'admin@kht.local'),
+      /ORDER_TRANSITION_CONFLICT/,
+    )
+  } finally {
+    close()
+  }
 })
 
 test('cancelling restores reserved stock and marks pending COD failed exactly once', async () => {

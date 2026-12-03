@@ -46,6 +46,8 @@ export function buildDashboardSnapshot(
       unavailable('paidOrders', 'طلبات مدفوعة'),
       unavailable('averageOrderValue', 'متوسط الطلب المدفوع', 'currency'),
       unavailable('itemsSold', 'قطع في طلبات مدفوعة'),
+      unavailable('returnedPieces', 'قطع استُرجعت'),
+      unavailable('keptPieces', 'قطع سُلّمت ولم تُرجع'),
       unavailable('awaitingAction', 'طلبات تحتاج تأكيدًا'),
       unavailable('onDelivery', 'طلبات في طريقها للعميل'),
       unavailable('delivered', 'طلبات تم تسليمها'),
@@ -109,6 +111,7 @@ export async function buildPersistedDashboardSnapshot(
   const [
     commerce,
     itemsSold,
+    returnPieces,
     salesTrend,
     recentOrders,
     topProducts,
@@ -155,6 +158,23 @@ export async function buildPersistedDashboardSnapshot(
       )
       .bind(start)
       .first<{ value: number }>(),
+    database
+      .prepare(
+        `SELECT
+      (SELECT COALESCE(SUM(COALESCE((SELECT SUM(c.quantity) FROM order_item_components c
+          WHERE c.order_item_id=i.id),i.quantity)),0) FROM order_items i
+        JOIN orders o ON o.id=i.order_id
+        WHERE datetime(o.created_at)>=datetime(?) AND o.fulfillment_status='returned')
+      + (SELECT COALESCE(SUM(x.quantity),0) FROM order_component_exchanges x
+        JOIN orders o ON o.id=x.order_id
+        WHERE datetime(o.created_at)>=datetime(?) AND x.returned_received=1) AS returnedPieces,
+      (SELECT COALESCE(SUM(COALESCE((SELECT SUM(c.quantity) FROM order_item_components c
+          WHERE c.order_item_id=i.id),i.quantity)),0) FROM order_items i
+        JOIN orders o ON o.id=i.order_id
+        WHERE datetime(o.created_at)>=datetime(?) AND o.fulfillment_status='delivered') AS keptPieces`,
+      )
+      .bind(start, start, start)
+      .first<{ returnedPieces: number; keptPieces: number }>(),
     database
       .prepare(
         `SELECT date(created_at) AS date, SUM(total) AS sales
@@ -222,6 +242,8 @@ export async function buildPersistedDashboardSnapshot(
     paidOrders: Number(commerce?.paidOrders || 0),
     averageOrderValue: Math.round(Number(commerce?.averageOrderValue || 0)),
     itemsSold: Number(itemsSold?.value || 0),
+    returnedPieces: Number(returnPieces?.returnedPieces || 0),
+    keptPieces: Number(returnPieces?.keptPieces || 0),
     awaitingAction: Number(commerce?.awaitingAction || 0),
     onDelivery: Number(commerce?.onDelivery || 0),
     delivered: Number(commerce?.delivered || 0),
@@ -243,6 +265,9 @@ export async function buildPersistedDashboardSnapshot(
               paidOrders: 'دُفعت ولم تُلغَ أو تُرجع.',
               averageOrderValue: 'المبالغ المحصّلة ÷ عدد الطلبات المدفوعة.',
               itemsSold: 'عدد القطع في الطلبات المدفوعة.',
+              returnedPieces:
+                'القطع في طلبات مرتجعة، والقطع المستلمة عند تبديل المقاس. الطقم يُحسب هودي وبنطلون.',
+              keptPieces: 'القطع في الطلبات المسلّمة حاليًا، بعد تبديل المقاس. الطقم يُحسب قطعتين.',
               awaitingAction: 'طلبات حالتها في انتظار التأكيد.',
               onDelivery: 'تم شحنها أو خرجت للتوصيل.',
               delivered: 'طلبات حالتها تم التسليم.',
